@@ -1,0 +1,502 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Interview copilot</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg: #e8edf1;
+  --panel: #ffffff;
+  --ink: #0e1a24;
+  --muted: #5b6b78;
+  --rule: #c9d3db;
+  --accent: #0b6b5d;
+  --accent-ink: #ffffff;
+  --live: #d63b2a;
+  --soft: #f3f6f8;
+  --answer-size: 1.375rem;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0c141b;
+    --panel: #131e27;
+    --ink: #e7eef3;
+    --muted: #90a2b0;
+    --rule: #26343f;
+    --accent: #3fc1a8;
+    --accent-ink: #06231d;
+    --live: #ff6a57;
+    --soft: #192631;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font: 400 1rem/1.5 "Hanken Grotesk", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.wrap { max-width: 880px; margin: 0 auto; padding: 20px 16px 64px; }
+
+header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+h1 { font-size: 1.125rem; font-weight: 700; margin: 0; letter-spacing: -0.01em; }
+.spacer { flex: 1; }
+.pill {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 4px 12px; border-radius: 999px;
+  background: var(--panel); border: 1px solid var(--rule);
+  font-size: 0.875rem; color: var(--muted);
+}
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--rule); }
+.pill[data-state="listening"] { color: var(--ink); }
+.pill[data-state="listening"] .dot { background: var(--live); animation: pulse 1.4s ease-in-out infinite; }
+.pill[data-state="connecting"] .dot { background: var(--muted); }
+@keyframes pulse { 50% { opacity: .35; } }
+
+.size { display: inline-flex; border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; background: var(--panel); }
+.size button { border: 0; background: transparent; color: var(--ink); padding: 4px 12px; font: inherit; cursor: pointer; }
+.size button + button { border-left: 1px solid var(--rule); }
+
+details.setup { background: var(--panel); border: 1px solid var(--rule); border-radius: 12px; margin-bottom: 16px; }
+details.setup > summary { cursor: pointer; padding: 14px 16px; font-weight: 600; list-style: none; display: flex; justify-content: space-between; gap: 12px; }
+details.setup > summary::-webkit-details-marker { display: none; }
+details.setup > summary span { font-weight: 400; color: var(--muted); font-size: 0.875rem; }
+.setup-body { padding: 0 16px 16px; display: grid; gap: 14px; }
+.row2 { display: grid; gap: 14px; grid-template-columns: 1fr 1fr; }
+@media (max-width: 640px) { .row2 { grid-template-columns: 1fr; } }
+label { display: grid; gap: 6px; font-size: 0.875rem; font-weight: 600; }
+label small { font-weight: 400; color: var(--muted); }
+textarea, input[type=text], input[type=password], select {
+  width: 100%; font: inherit; color: var(--ink);
+  background: var(--soft); border: 1px solid var(--rule); border-radius: 8px; padding: 10px 12px;
+}
+textarea { min-height: 120px; resize: vertical; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.upload { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.controls { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
+button.btn {
+  font: inherit; font-weight: 600; cursor: pointer;
+  border-radius: 10px; padding: 10px 18px;
+  border: 1px solid var(--rule); background: var(--panel); color: var(--ink);
+}
+button.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+button.btn:disabled { opacity: .45; cursor: not-allowed; }
+
+.heard {
+  background: var(--panel); border: 1px solid var(--rule); border-radius: 12px;
+  padding: 12px 16px; margin-bottom: 16px; min-height: 3.25rem;
+}
+.heard .label { color: var(--muted); font-size: 0.8125rem; margin-bottom: 2px; }
+.heard .final { color: var(--ink); }
+.heard .interim { color: var(--muted); }
+.heard .empty { color: var(--muted); }
+
+.answer {
+  background: var(--panel); border: 1px solid var(--rule); border-left: 6px solid var(--rule);
+  border-radius: 12px; padding: 20px 22px; margin-bottom: 20px; min-height: 180px;
+}
+.answer.streaming { border-left-color: var(--accent); }
+.answer .q { color: var(--muted); font-size: 0.9375rem; margin: 0 0 12px; }
+.answer .a { font: 400 var(--answer-size)/1.5 "Newsreader", Georgia, serif; max-width: 62ch; }
+.answer .a.placeholder { color: var(--muted); font-family: "Hanken Grotesk", sans-serif; font-size: 1rem; }
+.answer .a ul { margin: 0.25em 0; padding-left: 1.25em; }
+.answer .a li { margin: 0.2em 0; }
+.answer .a p { margin: 0.4em 0; }
+.answer .a pre {
+  font: 400 0.875rem/1.5 ui-monospace, Menlo, Consolas, monospace;
+  background: var(--soft); border: 1px solid var(--rule); border-radius: 8px;
+  padding: 12px; overflow-x: auto; max-width: 100%;
+}
+.answer .a code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.9em; background: var(--soft); padding: 1px 5px; border-radius: 4px; }
+.answer .a pre code { background: none; padding: 0; }
+.caret::after { content: ""; display: inline-block; width: 8px; height: 1.1em; margin-left: 3px; vertical-align: text-bottom; background: var(--accent); animation: pulse 1s steps(2) infinite; }
+.answer .tools { margin-top: 12px; }
+.linkbtn { background: none; border: 0; color: var(--muted); font: inherit; cursor: pointer; text-decoration: underline; padding: 0; }
+
+.ask { display: flex; gap: 10px; margin-bottom: 24px; }
+.ask input { flex: 1; }
+
+.history h2 { font-size: 0.9375rem; margin: 0 0 8px; color: var(--muted); font-weight: 600; }
+.history details { background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; margin-bottom: 8px; }
+.history summary { cursor: pointer; padding: 10px 14px; font-weight: 500; }
+.history .body { padding: 0 14px 12px; font-family: "Newsreader", Georgia, serif; font-size: 1.0625rem; }
+.history .body ul { margin: 0.2em 0; padding-left: 1.25em; }
+
+.toast {
+  position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
+  background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 10px;
+  max-width: min(92vw, 520px); font-size: 0.9375rem; z-index: 10;
+}
+.toast[hidden] { display: none; }
+.note { color: var(--muted); font-size: 0.875rem; margin: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  .pill[data-state="listening"] .dot, .caret::after { animation: none; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <h1>Interview copilot</h1>
+    <span class="pill" id="status" data-state="idle"><span class="dot"></span><span id="statusText">Not listening</span></span>
+    <span class="spacer"></span>
+    <span class="size" role="group" aria-label="Answer text size">
+      <button type="button" id="smaller" aria-label="Smaller text">A−</button>
+      <button type="button" id="larger" aria-label="Larger text">A+</button>
+    </span>
+  </header>
+
+  <details class="setup" id="setup" open>
+    <summary>Your background <span>Saved in this browser</span></summary>
+    <div class="setup-body">
+      <div class="row2">
+        <label>Target role
+          <input type="text" id="role" placeholder="e.g. Senior Backend Engineer at Stripe">
+        </label>
+        <label>Answer style
+          <select id="style">
+            <option value="auto">Auto (matches the question)</option>
+            <option value="bullets">Short talking points</option>
+            <option value="star">STAR for behavioral questions</option>
+            <option value="script">Full spoken answer</option>
+          </select>
+        </label>
+      </div>
+      <div class="upload">
+        <button type="button" class="btn" id="cvBtn">Upload CV (PDF, Word or text)</button>
+        <input type="file" id="cvFile" accept=".pdf,.docx,.txt" hidden>
+        <span class="note" id="cvStatus">Or paste the text below.</span>
+      </div>
+      <label>Resume
+        <small>Answers only use facts from here. Check that the upload read correctly.</small>
+        <textarea id="resume" placeholder="Paste your resume text"></textarea>
+      </label>
+      <label>Job description
+        <small>Optional, but it makes answers more relevant.</small>
+        <textarea id="jd" placeholder="Paste the job description"></textarea>
+      </label>
+    </div>
+  </details>
+
+  <div class="controls">
+    <label style="display:flex;align-items:center;gap:8px;font-weight:500">
+      Audio from
+      <select id="source" style="width:auto">
+        <option value="tab">Browser tab (Meet, Zoom web, Teams)</option>
+        <option value="mic">Microphone</option>
+      </select>
+    </label>
+    <label id="codeRow" hidden style="display:none;align-items:center;gap:8px;font-weight:500">
+      Access code
+      <input type="password" id="code" autocomplete="off" style="width:10rem">
+    </label>
+    <button class="btn primary" id="startBtn">Start listening</button>
+    <button class="btn" id="stopBtn" disabled>Stop</button>
+    <button class="btn" id="nowBtn" disabled>Answer now</button>
+  </div>
+  <p class="note" id="hint" style="margin:-6px 0 16px">For tab audio, choose the call's tab in the picker and tick "Share tab audio". Works in Chrome and Edge on desktop.</p>
+
+  <section class="heard" aria-live="polite">
+    <div class="label">Heard</div>
+    <div id="heard"><span class="empty">Questions appear here as they are spoken.</span></div>
+  </section>
+
+  <section class="answer" id="answerCard">
+    <p class="q" id="q" hidden></p>
+    <div class="a placeholder" id="a">The answer will stream in here as soon as the interviewer finishes a question.</div>
+    <div class="tools" id="tools" hidden><button class="linkbtn" id="stopAnswer" type="button">Stop this answer</button></div>
+  </section>
+
+  <form class="ask" id="askForm">
+    <input type="text" id="askInput" placeholder="Or type a question to test" aria-label="Type a question">
+    <button class="btn" type="submit">Ask</button>
+  </form>
+
+  <section class="history" id="historyWrap" hidden>
+    <h2>Earlier answers</h2>
+    <div id="history"></div>
+  </section>
+</div>
+
+<div class="toast" id="toast" hidden role="status"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const store = {
+  get: (k, d = '') => { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch {} }
+};
+
+/* ---------- setup fields ---------- */
+const fields = ['role', 'style', 'resume', 'jd'];
+for (const f of fields) {
+  const el = $('#' + f);
+  el.value = store.get('ic_' + f, el.value);
+  el.addEventListener('input', () => {
+    store.set('ic_' + f, el.value);
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'config', config: getConfig() }));
+  });
+}
+if (store.get('ic_resume')) $('#setup').open = false;
+const getConfig = () => Object.fromEntries(fields.map((f) => [f, $('#' + f).value]));
+
+let needsCode = false;
+fetch('/api/info').then((r) => r.json()).then((i) => {
+  needsCode = i.needsCode;
+  if (needsCode) {
+    const row = $('#codeRow');
+    row.hidden = false; row.style.display = 'flex';
+    $('#code').value = store.get('ic_code');
+  }
+}).catch(() => {});
+
+function codeMissing() {
+  if (needsCode && !$('#code').value.trim()) {
+    toast('This server needs the access code. Enter it next to Start listening.');
+    $('#code').focus();
+    return true;
+  }
+  return false;
+}
+
+/* ---------- CV upload ---------- */
+$('#cvBtn').onclick = () => $('#cvFile').click();
+$('#cvFile').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const st = $('#cvStatus');
+  if (codeMissing()) { e.target.value = ''; return; }
+  try {
+    if (file.size > 8 * 1024 * 1024) throw new Error('That file is over 8 MB.');
+    st.textContent = 'Reading ' + file.name + '…';
+    const r = await fetch('/api/parse-cv', {
+      method: 'POST',
+      headers: { 'x-filename': encodeURIComponent(file.name), 'x-access-code': $('#code').value },
+      body: file
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'Could not read that file.');
+    $('#resume').value = j.text;
+    $('#resume').dispatchEvent(new Event('input'));
+    st.textContent = file.name + ': ' + j.text.length.toLocaleString() + ' characters read' + (j.truncated ? ' (trimmed to fit)' : '') + '. Check it below.';
+  } catch (err) {
+    st.textContent = 'Or paste the text below.';
+    toast(err.message);
+  }
+  e.target.value = '';
+});
+
+/* ---------- text size ---------- */
+let size = parseFloat(store.get('ic_size', '1.375'));
+const applySize = () => document.documentElement.style.setProperty('--answer-size', size + 'rem');
+applySize();
+$('#smaller').onclick = () => { size = Math.max(1, size - 0.125); store.set('ic_size', size); applySize(); };
+$('#larger').onclick = () => { size = Math.min(2.5, size + 0.125); store.set('ic_size', size); applySize(); };
+
+/* ---------- helpers ---------- */
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => (t.hidden = true), 5000);
+}
+const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+// Small markdown subset: code fences, bullets, bold, inline code.
+function render(md) {
+  const parts = md.split(/```/);
+  return parts.map((chunk, i) => {
+    if (i % 2 === 1) return '<pre><code>' + esc(chunk.replace(/^[\w+-]*\n/, '')) + '</code></pre>';
+    const lines = esc(chunk).split('\n');
+    let html = '', inList = false;
+    for (const raw of lines) {
+      const line = raw.trim();
+      const m = line.match(/^(?:[-*•]|\d+\.)\s+(.*)$/);
+      if (m) { if (!inList) { html += '<ul>'; inList = true; } html += '<li>' + inline(m[1]) + '</li>'; }
+      else { if (inList) { html += '</ul>'; inList = false; } if (line) html += '<p>' + inline(line) + '</p>'; }
+    }
+    return html + (inList ? '</ul>' : '');
+  }).join('');
+}
+const inline = (t) => t.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/`([^`]+)`/g, '<code>$1</code>');
+
+/* ---------- state ---------- */
+let ws = null, recorder = null, captured = null;
+let cur = { id: null, q: '', a: '', done: true };
+
+function setStatus(state) {
+  const text = { idle: 'Not listening', connecting: 'Connecting', listening: 'Listening', 'text-only': 'Text only' }[state] || state;
+  $('#status').dataset.state = state;
+  $('#statusText').textContent = text;
+  const live = state === 'listening';
+  $('#startBtn').disabled = state === 'connecting' || state === 'listening';
+  $('#stopBtn').disabled = state === 'idle';
+  $('#nowBtn').disabled = !live;
+}
+
+function drawHeard(final, interim) {
+  const h = $('#heard');
+  if (!final && !interim) { h.innerHTML = '<span class="empty">Questions appear here as they are spoken.</span>'; return; }
+  h.innerHTML = '<span class="final">' + esc(final) + '</span> <span class="interim">' + esc(interim) + '</span>';
+}
+
+function drawAnswer() {
+  const card = $('#answerCard');
+  const a = $('#a');
+  $('#q').hidden = !cur.q;
+  $('#q').textContent = cur.q ? 'Q: ' + cur.q : '';
+  a.classList.remove('placeholder');
+  a.innerHTML = render(cur.a);
+  a.classList.toggle('caret', !cur.done);
+  card.classList.toggle('streaming', !cur.done);
+  $('#tools').hidden = cur.done;
+}
+
+function archiveCurrent() {
+  if (!cur.a || !cur.done) return;
+  const d = document.createElement('details');
+  const s = document.createElement('summary');
+  s.textContent = cur.q.length > 110 ? cur.q.slice(0, 107) + '…' : cur.q;
+  const b = document.createElement('div');
+  b.className = 'body';
+  b.innerHTML = render(cur.a);
+  d.append(s, b);
+  $('#history').prepend(d);
+  $('#historyWrap').hidden = false;
+}
+
+/* ---------- websocket ---------- */
+function connect(audio) {
+  return new Promise((resolve, reject) => {
+    const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws';
+    if (ws) { const old = ws; ws = null; old.close(); }
+    const sock = new WebSocket(url);
+    ws = sock;
+    sock.onopen = () => {
+      store.set('ic_code', $('#code').value);
+      sock.send(JSON.stringify({ type: 'start', code: $('#code').value, config: getConfig(), audio }));
+      resolve();
+    };
+    sock.onerror = () => reject(new Error('Could not reach the server.'));
+    sock.onclose = () => { if (ws !== sock) return; teardownAudio(); setStatus('idle'); };
+    sock.onmessage = (ev) => {
+      const m = JSON.parse(ev.data);
+      switch (m.type) {
+        case 'status': setStatus(m.state); break;
+        case 'transcript': drawHeard(m.final, m.interim); break;
+        case 'answer_start':
+          archiveCurrent();
+          cur = { id: m.id, q: m.question, a: '', done: false };
+          drawAnswer();
+          break;
+        case 'answer_delta':
+          if (m.id === cur.id) { cur.a += m.text; drawAnswer(); }
+          break;
+        case 'answer_end':
+          if (m.id === cur.id) { cur.done = true; drawAnswer(); }
+          break;
+        case 'error':
+          toast(m.message);
+          if (m.fatal) {
+            const dead = ws; ws = null;
+            if (dead) dead.close();
+            teardownAudio();
+            setStatus('idle');
+            $('#code').focus();
+          }
+          break;
+      }
+    };
+  });
+}
+
+/* ---------- audio capture ---------- */
+async function captureAudio(source) {
+  if (source === 'tab') {
+    const display = await navigator.mediaDevices.getDisplayMedia({
+      video: true,
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+    });
+    const tracks = display.getAudioTracks();
+    if (!tracks.length) {
+      display.getTracks().forEach((t) => t.stop());
+      throw new Error('No audio was shared. Pick a Chrome tab and tick "Share tab audio".');
+    }
+    tracks[0].addEventListener('ended', stopAll);
+    return { stream: new MediaStream(tracks), release: () => display.getTracks().forEach((t) => t.stop()) };
+  }
+  const mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  return { stream: mic, release: () => mic.getTracks().forEach((t) => t.stop()) };
+}
+
+function startRecorder(stream) {
+  const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'].find((m) => MediaRecorder.isTypeSupported(m));
+  recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+  recorder.ondataavailable = (e) => {
+    if (e.data.size && ws && ws.readyState === 1) ws.send(e.data);
+  };
+  recorder.start(250);
+}
+
+function teardownAudio() {
+  try { if (recorder && recorder.state !== 'inactive') recorder.stop(); } catch {}
+  recorder = null;
+  if (captured) { captured.release(); captured = null; }
+}
+
+/* ---------- actions ---------- */
+async function startListening() {
+  if (codeMissing()) return;
+  if (!$('#resume').value.trim()) {
+    $('#setup').open = true;
+    toast('Paste your resume first so answers use your real experience.');
+    return;
+  }
+  $('#startBtn').disabled = true;
+  try {
+    captured = await captureAudio($('#source').value);
+    await connect(true);
+    startRecorder(captured.stream);
+  } catch (err) {
+    teardownAudio();
+    if (ws) ws.close();
+    setStatus('idle');
+    toast(err.name === 'NotAllowedError' ? 'Permission was denied.' : err.message);
+  }
+}
+
+function stopAll() {
+  teardownAudio();
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'stop' }));
+  setStatus('idle');
+}
+
+$('#startBtn').onclick = startListening;
+$('#stopBtn').onclick = stopAll;
+$('#nowBtn').onclick = () => ws && ws.readyState === 1 && ws.send(JSON.stringify({ type: 'answer_now' }));
+$('#stopAnswer').onclick = () => ws && ws.readyState === 1 && ws.send(JSON.stringify({ type: 'stop_answer' }));
+
+$('#askForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const text = $('#askInput').value.trim();
+  if (!text) return;
+  if (codeMissing()) return;
+  try {
+    if (!ws || ws.readyState !== 1) await connect(false); // text-only session, no audio needed
+    ws.send(JSON.stringify({ type: 'ask', text }));
+    $('#askInput').value = '';
+  } catch (err) { toast(err.message); }
+});
+</script>
+</body>
+</html>
