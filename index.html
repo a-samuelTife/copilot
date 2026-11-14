@@ -43,6 +43,7 @@ body {
   font: 400 1rem/1.5 "Hanken Grotesk", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
+[hidden] { display: none !important; }
 .wrap { max-width: 880px; margin: 0 auto; padding: 20px 16px 64px; }
 
 header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
@@ -63,6 +64,8 @@ h1 { font-size: 1.125rem; font-weight: 700; margin: 0; letter-spacing: -0.01em; 
 .size { display: inline-flex; border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; background: var(--panel); }
 .size button { border: 0; background: transparent; color: var(--ink); padding: 4px 12px; font: inherit; cursor: pointer; }
 .size button + button { border-left: 1px solid var(--rule); }
+.who { display: flex; align-items: center; gap: 10px; font-size: 0.875rem; color: var(--muted); }
+.who a { color: var(--accent); }
 
 details.setup { background: var(--panel); border: 1px solid var(--rule); border-radius: 12px; margin-bottom: 16px; }
 details.setup > summary { cursor: pointer; padding: 14px 16px; font-weight: 600; list-style: none; display: flex; justify-content: space-between; gap: 12px; }
@@ -73,7 +76,7 @@ details.setup > summary span { font-weight: 400; color: var(--muted); font-size:
 @media (max-width: 640px) { .row2 { grid-template-columns: 1fr; } }
 label { display: grid; gap: 6px; font-size: 0.875rem; font-weight: 600; }
 label small { font-weight: 400; color: var(--muted); }
-textarea, input[type=text], input[type=password], select {
+textarea, input[type=text], input[type=email], input[type=password], select {
   width: 100%; font: inherit; color: var(--ink);
   background: var(--soft); border: 1px solid var(--rule); border-radius: 8px; padding: 10px 12px;
 }
@@ -82,6 +85,8 @@ textarea { min-height: 120px; resize: vertical; }
 
 .upload { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .controls { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
+.controls label.inline { display: flex; align-items: center; gap: 8px; font-weight: 500; }
+.controls select { width: auto; }
 button.btn {
   font: inherit; font-weight: 600; cursor: pointer;
   border-radius: 10px; padding: 10px 18px;
@@ -133,10 +138,20 @@ button.btn:disabled { opacity: .45; cursor: not-allowed; }
 .toast {
   position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
   background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 10px;
-  max-width: min(92vw, 520px); font-size: 0.9375rem; z-index: 10;
+  max-width: min(92vw, 520px); font-size: 0.9375rem; z-index: 30;
 }
-.toast[hidden] { display: none; }
 .note { color: var(--muted); font-size: 0.875rem; margin: 0; }
+
+/* sign-in screen */
+.login {
+  min-height: 100vh; display: grid; place-items: center; padding: 20px 16px;
+}
+.login form {
+  width: min(100%, 380px); background: var(--panel); border: 1px solid var(--rule);
+  border-radius: 12px; padding: 24px; display: grid; gap: 14px;
+}
+.login h1 { font-size: 1.25rem; }
+.login .err { color: var(--live); font-size: 0.9375rem; margin: 0; min-height: 1.4em; }
 
 @media (prefers-reduced-motion: reduce) {
   .pill[data-state="listening"] .dot, .caret::after { animation: none; }
@@ -144,12 +159,28 @@ button.btn:disabled { opacity: .45; cursor: not-allowed; }
 </style>
 </head>
 <body>
-<div class="wrap">
+
+<div class="login" id="login" hidden>
+  <form id="loginForm">
+    <h1>Sign in</h1>
+    <label>Email
+      <input type="email" id="email" autocomplete="username" required>
+    </label>
+    <label>Password
+      <input type="password" id="password" autocomplete="current-password" required>
+    </label>
+    <p class="err" id="loginErr" role="alert"></p>
+    <button class="btn primary" id="loginBtn" type="submit">Sign in</button>
+  </form>
+</div>
+
+<div class="wrap" id="app" hidden>
 
   <header>
     <h1>Interview copilot</h1>
     <span class="pill" id="status" data-state="idle"><span class="dot"></span><span id="statusText">Not listening</span></span>
     <span class="spacer"></span>
+    <span class="who"><span id="who"></span><a href="/review.html">Saved questions</a><button type="button" class="linkbtn" id="signOut">Sign out</button></span>
     <span class="size" role="group" aria-label="Answer text size">
       <button type="button" id="smaller" aria-label="Smaller text">A−</button>
       <button type="button" id="larger" aria-label="Larger text">A+</button>
@@ -157,7 +188,7 @@ button.btn:disabled { opacity: .45; cursor: not-allowed; }
   </header>
 
   <details class="setup" id="setup" open>
-    <summary>Your background <span>Saved in this browser</span></summary>
+    <summary>Your background <span id="saved">Saved to your account</span></summary>
     <div class="setup-body">
       <div class="row2">
         <label>Target role
@@ -189,22 +220,25 @@ button.btn:disabled { opacity: .45; cursor: not-allowed; }
   </details>
 
   <div class="controls">
-    <label style="display:flex;align-items:center;gap:8px;font-weight:500">
+    <label class="inline">
       Audio from
-      <select id="source" style="width:auto">
+      <select id="source">
         <option value="tab">Browser tab (Meet, Zoom web, Teams)</option>
         <option value="mic">Microphone</option>
       </select>
     </label>
-    <label id="codeRow" hidden style="display:none;align-items:center;gap:8px;font-weight:500">
-      Access code
-      <input type="password" id="code" autocomplete="off" style="width:10rem">
+    <label class="inline" id="firstRow" hidden>
+      Who speaks first
+      <select id="first">
+        <option value="interviewer">The interviewer</option>
+        <option value="me">Me</option>
+      </select>
     </label>
     <button class="btn primary" id="startBtn">Start listening</button>
     <button class="btn" id="stopBtn" disabled>Stop</button>
     <button class="btn" id="nowBtn" disabled>Answer now</button>
   </div>
-  <p class="note" id="hint" style="margin:-6px 0 16px">For tab audio, choose the call's tab in the picker and tick "Share tab audio". Works in Chrome and Edge on desktop.</p>
+  <p class="note" id="hint" style="margin:-6px 0 16px"></p>
 
   <section class="heard" aria-live="polite">
     <div class="label">Heard</div>
@@ -234,39 +268,127 @@ button.btn:disabled { opacity: .45; cursor: not-allowed; }
 const $ = (s) => document.querySelector(s);
 const store = {
   get: (k, d = '') => { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
-  set: (k, v) => { try { localStorage.setItem(k, v); } catch {} }
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
+  del: (k) => { try { localStorage.removeItem(k); } catch {} }
 };
 
-/* ---------- setup fields ---------- */
-const fields = ['role', 'style', 'resume', 'jd'];
-for (const f of fields) {
-  const el = $('#' + f);
-  el.value = store.get('ic_' + f, el.value);
-  el.addEventListener('input', () => {
-    store.set('ic_' + f, el.value);
-    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'config', config: getConfig() }));
-  });
+/* ---------- helpers ---------- */
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => (t.hidden = true), 5000);
 }
-if (store.get('ic_resume')) $('#setup').open = false;
+const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/* ---------- sign-in ---------- */
+function saveTokens(j) {
+  store.set('ic_access', j.access_token);
+  store.set('ic_refresh', j.refresh_token);
+  store.set('ic_exp', String(Date.now() + (j.expires_in || 3600) * 1000));
+}
+function clearTokens() { ['ic_access', 'ic_refresh', 'ic_exp'].forEach(store.del); }
+
+async function refreshTokens() {
+  const rt = store.get('ic_refresh');
+  if (!rt) return false;
+  try {
+    const r = await fetch('/api/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh_token: rt }) });
+    if (!r.ok) { clearTokens(); return false; }
+    saveTokens(await r.json());
+    return true;
+  } catch { return false; }
+}
+
+// Returns a valid access token, refreshing it first if it is about to expire.
+async function freshToken() {
+  if (!store.get('ic_access')) return null;
+  if (Date.now() > Number(store.get('ic_exp', '0')) - 60000) {
+    if (!(await refreshTokens())) return null;
+  }
+  return store.get('ic_access');
+}
+
+// fetch() with the sign-in token attached; retries once if the token had expired.
+async function api(path, opts = {}) {
+  const go = (token) => fetch(path, { ...opts, headers: { ...(opts.headers || {}), Authorization: 'Bearer ' + token } });
+  let token = await freshToken();
+  if (!token) throw new Error('Please sign in again.');
+  let r = await go(token);
+  if (r.status === 401 && (await refreshTokens())) r = await go(store.get('ic_access'));
+  return r;
+}
+
+function showLogin(message = '') {
+  $('#app').hidden = true;
+  $('#login').hidden = false;
+  $('#loginErr').textContent = message;
+  $('#password').value = '';
+  $('#email').focus();
+}
+
+$('#loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('#loginErr').textContent = '';
+  $('#loginBtn').disabled = true;
+  try {
+    const r = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: $('#email').value, password: $('#password').value })
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'Could not sign in.');
+    saveTokens(j);
+    await enterApp();
+  } catch (err) {
+    $('#loginErr').textContent = err.message;
+  }
+  $('#loginBtn').disabled = false;
+});
+
+function signOut() {
+  stopAll();
+  if (ws) { const old = ws; ws = null; old.close(); }
+  clearTokens();
+  for (const f of fields) $('#' + f).value = f === 'style' ? 'auto' : '';
+  $('#history').innerHTML = '';
+  $('#historyWrap').hidden = true;
+  cur = { id: null, q: '', a: '', done: true };
+  showLogin();
+}
+$('#signOut').onclick = signOut;
+
+/* ---------- account profile (resume, job description, role, style) ---------- */
+const fields = ['role', 'style', 'resume', 'jd'];
 const getConfig = () => Object.fromEntries(fields.map((f) => [f, $('#' + f).value]));
 
-let needsCode = false;
-fetch('/api/info').then((r) => r.json()).then((i) => {
-  needsCode = i.needsCode;
-  if (needsCode) {
-    const row = $('#codeRow');
-    row.hidden = false; row.style.display = 'flex';
-    $('#code').value = store.get('ic_code');
-  }
-}).catch(() => {});
+let saveTimer;
+for (const f of fields) {
+  $('#' + f).addEventListener('input', () => {
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'config', config: getConfig() }));
+    $('#saved').textContent = 'Saving…';
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(async () => {
+      try {
+        const r = await api('/api/profile', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(getConfig()) });
+        if (!r.ok) throw new Error();
+        $('#saved').textContent = 'Saved to your account';
+      } catch { $('#saved').textContent = 'Could not save'; }
+    }, 800);
+  });
+}
 
-function codeMissing() {
-  if (needsCode && !$('#code').value.trim()) {
-    toast('This server needs the access code. Enter it next to Start listening.');
-    $('#code').focus();
-    return true;
-  }
-  return false;
+async function enterApp() {
+  const r = await api('/api/profile');
+  if (!r.ok) throw new Error('Could not load your account.');
+  const j = await r.json();
+  for (const f of fields) $('#' + f).value = j.profile[f] || (f === 'style' ? 'auto' : '');
+  $('#who').textContent = j.email || '';
+  $('#setup').open = !$('#resume').value;
+  $('#login').hidden = true;
+  $('#app').hidden = false;
+  $('#saved').textContent = 'Saved to your account';
 }
 
 /* ---------- CV upload ---------- */
@@ -275,13 +397,12 @@ $('#cvFile').addEventListener('change', async (e) => {
   const file = e.target.files[0];
   if (!file) return;
   const st = $('#cvStatus');
-  if (codeMissing()) { e.target.value = ''; return; }
   try {
     if (file.size > 8 * 1024 * 1024) throw new Error('That file is over 8 MB.');
     st.textContent = 'Reading ' + file.name + '…';
-    const r = await fetch('/api/parse-cv', {
+    const r = await api('/api/parse-cv', {
       method: 'POST',
-      headers: { 'x-filename': encodeURIComponent(file.name), 'x-access-code': $('#code').value },
+      headers: { 'x-filename': encodeURIComponent(file.name) },
       body: file
     });
     const j = await r.json().catch(() => ({}));
@@ -303,14 +424,18 @@ applySize();
 $('#smaller').onclick = () => { size = Math.max(1, size - 0.125); store.set('ic_size', size); applySize(); };
 $('#larger').onclick = () => { size = Math.min(2.5, size + 0.125); store.set('ic_size', size); applySize(); };
 
-/* ---------- helpers ---------- */
-function toast(msg) {
-  const t = $('#toast');
-  t.textContent = msg; t.hidden = false;
-  clearTimeout(toast._t);
-  toast._t = setTimeout(() => (t.hidden = true), 5000);
+/* ---------- audio source and speaker settings ---------- */
+$('#first').value = store.get('ic_first', 'interviewer');
+$('#first').onchange = () => store.set('ic_first', $('#first').value);
+function updateSource() {
+  const mic = $('#source').value === 'mic';
+  $('#firstRow').hidden = !mic;
+  $('#hint').textContent = mic
+    ? 'With the microphone, the app learns the interviewer\u2019s voice automatically and ignores yours. Tell it who usually speaks first.'
+    : 'For tab audio, choose the call\u2019s tab in the picker and tick "Share tab audio". Works in Chrome and Edge on desktop.';
 }
-const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+$('#source').onchange = updateSource;
+updateSource();
 
 // Small markdown subset: code fences, bullets, bold, inline code.
 function render(md) {
@@ -376,15 +501,17 @@ function archiveCurrent() {
 }
 
 /* ---------- websocket ---------- */
-function connect(audio) {
+async function connect(audio) {
+  const token = await freshToken();
+  if (!token) { showLogin('Please sign in again.'); throw new Error('Please sign in again.'); }
+  const speakers = $('#source').value === 'tab' ? 'off' : $('#first').value;
   return new Promise((resolve, reject) => {
     const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws';
     if (ws) { const old = ws; ws = null; old.close(); }
     const sock = new WebSocket(url);
     ws = sock;
     sock.onopen = () => {
-      store.set('ic_code', $('#code').value);
-      sock.send(JSON.stringify({ type: 'start', code: $('#code').value, config: getConfig(), audio }));
+      sock.send(JSON.stringify({ type: 'start', token, config: getConfig(), audio, speakers }));
       resolve();
     };
     sock.onerror = () => reject(new Error('Could not reach the server.'));
@@ -412,7 +539,7 @@ function connect(audio) {
             if (dead) dead.close();
             teardownAudio();
             setStatus('idle');
-            $('#code').focus();
+            if (m.signin) { clearTokens(); showLogin('Please sign in again.'); }
           }
           break;
       }
@@ -456,7 +583,6 @@ function teardownAudio() {
 
 /* ---------- actions ---------- */
 async function startListening() {
-  if (codeMissing()) return;
   if (!$('#resume').value.trim()) {
     $('#setup').open = true;
     toast('Paste your resume first so answers use your real experience.');
@@ -490,13 +616,18 @@ $('#askForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const text = $('#askInput').value.trim();
   if (!text) return;
-  if (codeMissing()) return;
   try {
     if (!ws || ws.readyState !== 1) await connect(false); // text-only session, no audio needed
     ws.send(JSON.stringify({ type: 'ask', text }));
     $('#askInput').value = '';
   } catch (err) { toast(err.message); }
 });
+
+/* ---------- start ---------- */
+(async () => {
+  if (!(await freshToken())) return showLogin();
+  try { await enterApp(); } catch { showLogin(); }
+})();
 </script>
 </body>
 </html>

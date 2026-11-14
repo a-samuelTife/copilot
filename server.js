@@ -15,23 +15,51 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const PORT = process.env.PORT || 3000;
 const DEEPGRAM_API_KEY = process.env.DEEPGRAM_API_KEY;
-const ACCESS_CODE = process.env.ACCESS_CODE || '';
 const DG_LANGUAGE = process.env.DEEPGRAM_LANGUAGE || 'en';
 const ENDPOINT_MS = process.env.ENDPOINT_MS || '700'; // pause that marks "interviewer finished"
 const MAX_CONTEXT_CHARS = 12000;
 
-/* ---------- Supabase (saves every question and answer) ---------- */
+/* ---------- Supabase: database + logins ---------- */
+
+const SUPABASE_URL = process.env.SUPABASE_URL;
+const PUBLISHABLE_KEY = process.env.SUPABASE_PUBLISHABLE_KEY; // safe to be public; used only for sign-in requests
 
 const db =
-  process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY
-    ? createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SECRET_KEY, { auth: { persistSession: false } })
+  SUPABASE_URL && process.env.SUPABASE_SECRET_KEY
+    ? createClient(SUPABASE_URL, process.env.SUPABASE_SECRET_KEY, { auth: { persistSession: false } })
     : null;
-if (!db) console.warn('⚠  Supabase is not configured. Questions will not be saved.');
+if (!db) console.warn('⚠  Supabase is not configured. Logins and saving will not work.');
+if (!PUBLISHABLE_KEY) console.warn('⚠  SUPABASE_PUBLISHABLE_KEY is not set. Sign-in will not work.');
 
 async function saveQA(row) {
   if (!db) return;
   const { error } = await db.from('qa_log').insert(row);
   if (error) console.error('Supabase insert failed:', error.message);
+}
+
+// Sign in or refresh through Supabase Auth's REST API.
+async function supaToken(grant, body) {
+  const r = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=${grant}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', apikey: PUBLISHABLE_KEY },
+    body: JSON.stringify(body)
+  });
+  const j = await r.json().catch(() => ({}));
+  return { ok: r.ok, j };
+}
+
+async function userFromToken(token) {
+  if (!db || !token) return null;
+  const { data, error } = await db.auth.getUser(token);
+  return error ? null : data.user;
+}
+
+async function requireUser(req, res, next) {
+  const token = (req.get('authorization') || '').replace(/^Bearer /i, '');
+  const user = await userFromToken(token);
+  if (!user) return res.status(401).json({ error: 'Please sign in.' });
+  req.user = user;
+  next();
 }
 
 /* ---------- LLM provider (swap with LLM_PROVIDER in .env) ---------- */
@@ -188,16 +216,59 @@ function cleanConfig(c = {}) {
 
 const app = express();
 app.use(express.static(path.join(__dirname, 'public')));
-app.get('/api/info', (_req, res) => res.json({ needsCode: Boolean(ACCESS_CODE) }));
 app.get('/health', (_req, res) => res.send('ok'));
 
-// Saved questions and answers, newest first. Protected by the access code.
-app.get('/api/history', async (req, res) => {
-  if (ACCESS_CODE && req.get('x-access-code') !== ACCESS_CODE) {
-    return res.status(401).json({ error: 'Wrong access code.' });
-  }
-  if (!db) return res.status(503).json({ error: 'Supabase is not configured.' });
-  const { data, error } = await db.from('qa_log').select('*').order('created_at', { ascending: false }).limit(300);
+/* --- sign in --- */
+
+app.post('/api/login', express.json({ limit: '10kb' }), async (req, res) => {
+  if (!db || !PUBLISHABLE_KEY) return res.status(503).json({ error: 'Login is not configured on the server.' });
+  const email = String(req.body?.email || '').trim();
+  const password = String(req.body?.password || '');
+  if (!email || !password) return res.status(400).json({ error: 'Enter your email and password.' });
+  const { ok, j } = await supaToken('password', { email, password });
+  if (!ok) return res.status(401).json({ error: 'Wrong email or password.' });
+  res.json({ access_token: j.access_token, refresh_token: j.refresh_token, expires_in: j.expires_in, email: j.user?.email });
+});
+
+app.post('/api/refresh', express.json({ limit: '10kb' }), async (req, res) => {
+  if (!db || !PUBLISHABLE_KEY) return res.status(503).json({ error: 'Login is not configured on the server.' });
+  const refresh_token = String(req.body?.refresh_token || '');
+  if (!refresh_token) return res.status(400).json({ error: 'Missing refresh token.' });
+  const { ok, j } = await supaToken('refresh_token', { refresh_token });
+  if (!ok) return res.status(401).json({ error: 'Session expired. Please sign in again.' });
+  res.json({ access_token: j.access_token, refresh_token: j.refresh_token, expires_in: j.expires_in });
+});
+
+/* --- each account's own resume, job description, role and style --- */
+
+app.get('/api/profile', requireUser, async (req, res) => {
+  const { data, error } = await db
+    .from('profiles')
+    .select('role,style,resume,jd')
+    .eq('user_id', req.user.id)
+    .maybeSingle();
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ email: req.user.email, profile: data || { role: '', style: 'auto', resume: '', jd: '' } });
+});
+
+app.put('/api/profile', requireUser, express.json({ limit: '200kb' }), async (req, res) => {
+  const c = cleanConfig(req.body);
+  const { error } = await db
+    .from('profiles')
+    .upsert({ user_id: req.user.id, role: c.role, style: c.style, resume: c.resume, jd: c.jd, updated_at: new Date().toISOString() });
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ ok: true });
+});
+
+/* --- saved questions: each account sees only its own --- */
+
+app.get('/api/history', requireUser, async (req, res) => {
+  const { data, error } = await db
+    .from('qa_log')
+    .select('*')
+    .eq('user_id', req.user.id)
+    .order('created_at', { ascending: false })
+    .limit(300);
   if (error) return res.status(500).json({ error: error.message });
   res.json(data);
 });
@@ -212,10 +283,7 @@ const tidy = (t) =>
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
-app.post('/api/parse-cv', express.raw({ type: () => true, limit: '8mb' }), async (req, res) => {
-  if (ACCESS_CODE && req.get('x-access-code') !== ACCESS_CODE) {
-    return res.status(401).json({ error: 'Wrong access code.' });
-  }
+app.post('/api/parse-cv', requireUser, express.raw({ type: () => true, limit: '8mb' }), async (req, res) => {
   const buf = req.body;
   if (!Buffer.isBuffer(buf) || !buf.length) return res.status(400).json({ error: 'No file received.' });
 
@@ -255,8 +323,12 @@ const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 1024 * 1024 }
 wss.on('connection', (client) => {
   const s = {
     sessionId: randomUUID(),
-    authed: !ACCESS_CODE,
+    user: null,
+    authed: false,
     config: cleanConfig(),
+    speakers: 'interviewer', // 'interviewer' = interviewer speaks first, 'me' = I speak first, 'off' = no filtering
+    interviewer: null, // Deepgram speaker number of the interviewer, learned automatically
+    me: null,
     dg: null,
     dgReady: false,
     queue: [],
@@ -267,7 +339,8 @@ wss.on('connection', (client) => {
     answerId: 0,
     lastFire: 0,
     lastQuestion: '',
-    keepAlive: null
+    keepAlive: null,
+    chain: Promise.resolve()
   };
 
   const send = (obj) => {
@@ -289,6 +362,7 @@ wss.on('connection', (client) => {
       utterance_end_ms: '1000',
       vad_events: 'true'
     });
+    if (s.speakers !== 'off') params.set('diarize_model', 'latest'); // labels each word with a speaker number
 
     const dg = new WebSocket(`wss://api.deepgram.com/v1/listen?${params}`, {
       headers: { Authorization: `Token ${DEEPGRAM_API_KEY}` }
@@ -314,7 +388,7 @@ wss.on('connection', (client) => {
       }
 
       if (m.type === 'Results') {
-        const text = (m.channel?.alternatives?.[0]?.transcript || '').trim();
+        const text = interviewerText(m.channel?.alternatives?.[0], m.is_final);
         if (m.is_final) {
           if (text) s.finals.push(text);
           s.interim = '';
@@ -355,6 +429,30 @@ wss.on('connection', (client) => {
   function forwardAudio(chunk) {
     if (s.dg && s.dgReady && s.dg.readyState === WebSocket.OPEN) s.dg.send(chunk);
     else if (s.dg && s.queue.length < 100) s.queue.push(chunk);
+  }
+
+  /* --- keep only the interviewer's words --- */
+
+  // The interviewer is learned automatically: either the first voice heard,
+  // or (if the candidate speaks first) the first voice that is not the candidate's.
+  function interviewerText(alt, isFinal) {
+    const full = (alt?.transcript || '').trim();
+    const words = alt?.words;
+    if (s.speakers === 'off' || !words?.length || words[0].speaker === undefined) return full;
+
+    if (isFinal) {
+      for (const w of words) {
+        if (s.interviewer !== null) break;
+        if (s.speakers === 'interviewer') s.interviewer = w.speaker;
+        else if (s.me === null) s.me = w.speaker;
+        else if (w.speaker !== s.me) s.interviewer = w.speaker;
+      }
+    }
+    if (s.interviewer === null) return s.speakers === 'interviewer' ? full : '';
+    return words
+      .filter((w) => w.speaker === s.interviewer)
+      .map((w) => w.punctuated_word || w.word)
+      .join(' ');
   }
 
   /* --- question detection --- */
@@ -409,6 +507,7 @@ wss.on('connection', (client) => {
 
       // Not awaited, so a slow database never delays the answer.
       saveQA({
+        user_id: s.user?.id || null,
         session_id: s.sessionId,
         role: s.config.role || null,
         source,
@@ -427,9 +526,9 @@ wss.on('connection', (client) => {
     }
   }
 
-  /* --- client messages --- */
+  /* --- client messages (handled one at a time, in order) --- */
 
-  client.on('message', (data, isBinary) => {
+  async function handle(data, isBinary) {
     if (isBinary) {
       if (s.authed) forwardAudio(data);
       return;
@@ -443,12 +542,17 @@ wss.on('connection', (client) => {
     }
 
     if (msg.type === 'start') {
-      if (ACCESS_CODE && msg.code !== ACCESS_CODE) {
-        send({ type: 'error', message: 'Wrong access code.', fatal: true });
+      const user = await userFromToken(msg.token);
+      if (!user) {
+        send({ type: 'error', message: 'Please sign in again.', fatal: true, signin: true });
         return;
       }
+      s.user = user;
       s.authed = true;
       s.config = cleanConfig(msg.config);
+      s.speakers = ['interviewer', 'me', 'off'].includes(msg.speakers) ? msg.speakers : 'interviewer';
+      s.interviewer = null;
+      s.me = null;
       s.history = [];
       if (msg.audio !== false) {
         send({ type: 'status', state: 'connecting' });
@@ -490,9 +594,17 @@ wss.on('connection', (client) => {
         s.abort = null;
         s.finals = [];
         s.interim = '';
+        s.interviewer = null;
+        s.me = null;
         send({ type: 'status', state: 'idle' });
         break;
     }
+  }
+
+  client.on('message', (data, isBinary) => {
+    s.chain = s.chain
+      .then(() => handle(data, isBinary))
+      .catch((err) => console.error('Message error:', err?.message || err));
   });
 
   client.on('close', () => {
@@ -504,5 +616,5 @@ wss.on('connection', (client) => {
 server.listen(PORT, async () => {
   console.log(`Interview copilot running on http://localhost:${PORT}`);
   await resolveModel();
-  console.log(`LLM: ${PROVIDER} / ${activeModel}${ACCESS_CODE ? '  (access code required)' : '  (no access code set)'}`);
+  console.log(`LLM: ${PROVIDER} / ${activeModel}`);
 });
