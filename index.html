@@ -232,6 +232,7 @@ button.btn:disabled { opacity: .45; cursor: not-allowed; }
       <select id="first">
         <option value="interviewer">The interviewer</option>
         <option value="me">Me</option>
+        <option value="off">Hear everyone (no filter)</option>
       </select>
     </label>
     <button class="btn primary" id="startBtn">Start listening</button>
@@ -277,7 +278,7 @@ function toast(msg) {
   const t = $('#toast');
   t.textContent = msg; t.hidden = false;
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => (t.hidden = true), 5000);
+  toast._t = setTimeout(() => (t.hidden = true), 10000);
 }
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -431,7 +432,7 @@ function updateSource() {
   const mic = $('#source').value === 'mic';
   $('#firstRow').hidden = !mic;
   $('#hint').textContent = mic
-    ? 'With the microphone, the app learns the interviewer\u2019s voice automatically and ignores yours. Tell it who usually speaks first.'
+    ? 'The app learns the interviewer\u2019s voice automatically and ignores yours. If it hears nothing or misses questions, choose "Hear everyone".'
     : 'For tab audio, choose the call\u2019s tab in the picker and tick "Share tab audio". Works in Chrome and Edge on desktop.';
 }
 $('#source').onchange = updateSource;
@@ -623,7 +624,7 @@ $('#askForm').addEventListener('submit', async (e) => {
   } catch (err) { toast(err.message); }
 });
 
-/* ---------- start ---------- */
+
 (async () => {
   if (!(await freshToken())) return showLogin();
   try { await enterApp(); } catch { showLogin(); }

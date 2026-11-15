@@ -142,6 +142,11 @@ button.btn:disabled { opacity: .45; cursor: not-allowed; }
 }
 .note { color: var(--muted); font-size: 0.875rem; margin: 0; }
 
+/* while listening: hide everything except the controls, heard text, answer and ask box */
+body.focus header, body.focus #setup, body.focus #historyWrap { display: none; }
+/* old answer stays readable, but fades once the interviewer starts speaking again */
+.answer.stale .q, .answer.stale .a { opacity: .5; }
+
 /* sign-in screen */
 .login {
   min-height: 100vh; display: grid; place-items: center; padding: 20px 16px;
@@ -232,6 +237,7 @@ button.btn:disabled { opacity: .45; cursor: not-allowed; }
       <select id="first">
         <option value="interviewer">The interviewer</option>
         <option value="me">Me</option>
+        <option value="off">Hear everyone (no filter)</option>
       </select>
     </label>
     <button class="btn primary" id="startBtn">Start listening</button>
@@ -277,7 +283,7 @@ function toast(msg) {
   const t = $('#toast');
   t.textContent = msg; t.hidden = false;
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => (t.hidden = true), 5000);
+  toast._t = setTimeout(() => (t.hidden = true), 10000);
 }
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -431,7 +437,7 @@ function updateSource() {
   const mic = $('#source').value === 'mic';
   $('#firstRow').hidden = !mic;
   $('#hint').textContent = mic
-    ? 'With the microphone, the app learns the interviewer\u2019s voice automatically and ignores yours. Tell it who usually speaks first.'
+    ? 'The app learns the interviewer\u2019s voice automatically and ignores yours. If it hears nothing or misses questions, choose "Hear everyone".'
     : 'For tab audio, choose the call\u2019s tab in the picker and tick "Share tab audio". Works in Chrome and Edge on desktop.';
 }
 $('#source').onchange = updateSource;
@@ -463,6 +469,7 @@ function setStatus(state) {
   const text = { idle: 'Not listening', connecting: 'Connecting', listening: 'Listening', 'text-only': 'Text only' }[state] || state;
   $('#status').dataset.state = state;
   $('#statusText').textContent = text;
+  document.body.classList.toggle('focus', state === 'listening' || state === 'connecting');
   const live = state === 'listening';
   $('#startBtn').disabled = state === 'connecting' || state === 'listening';
   $('#stopBtn').disabled = state === 'idle';
@@ -484,6 +491,7 @@ function drawAnswer() {
   a.innerHTML = render(cur.a);
   a.classList.toggle('caret', !cur.done);
   card.classList.toggle('streaming', !cur.done);
+  card.classList.remove('stale');
   $('#tools').hidden = cur.done;
 }
 
@@ -520,7 +528,10 @@ async function connect(audio) {
       const m = JSON.parse(ev.data);
       switch (m.type) {
         case 'status': setStatus(m.state); break;
-        case 'transcript': drawHeard(m.final, m.interim); break;
+        case 'transcript':
+          drawHeard(m.final, m.interim);
+          if ((m.final || m.interim) && cur.done && cur.a) $('#answerCard').classList.add('stale');
+          break;
         case 'answer_start':
           archiveCurrent();
           cur = { id: m.id, q: m.question, a: '', done: false };

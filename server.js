@@ -440,19 +440,20 @@ wss.on('connection', (client) => {
     const words = alt?.words;
     if (s.speakers === 'off' || !words?.length || words[0].speaker === undefined) return full;
 
-    if (isFinal) {
-      for (const w of words) {
-        if (s.interviewer !== null) break;
-        if (s.speakers === 'interviewer') s.interviewer = w.speaker;
-        else if (s.me === null) s.me = w.speaker;
-        else if (w.speaker !== s.me) s.interviewer = w.speaker;
-      }
+    // Live speaker labels can flip for a word or two inside one sentence, so judge the
+    // whole result by whichever voice has the most words, instead of dropping single words.
+    const counts = new Map();
+    for (const w of words) counts.set(w.speaker, (counts.get(w.speaker) || 0) + 1);
+    const top = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+
+    if (isFinal && s.interviewer === null) {
+      if (s.speakers === 'interviewer') s.interviewer = top;
+      else if (s.me === null) s.me = top;
+      else if (top !== s.me) s.interviewer = top;
+      if (s.interviewer !== null) console.log(`Interviewer voice learned: speaker ${s.interviewer}`);
     }
     if (s.interviewer === null) return s.speakers === 'interviewer' ? full : '';
-    return words
-      .filter((w) => w.speaker === s.interviewer)
-      .map((w) => w.punctuated_word || w.word)
-      .join(' ');
+    return (counts.get(s.interviewer) || 0) * 2 >= words.length ? full : '';
   }
 
   /* --- question detection --- */
@@ -462,7 +463,7 @@ wss.on('connection', (client) => {
     if (!q && force) q = s.interim.trim();
     if (!q) return false;
     // Ignore tiny fragments ("okay", "right") unless the user forced it.
-    if (!force && q.split(/\s+/).length < 4) return false;
+    if (!force && q.split(/\s+/).length < 3) return false;
 
     s.finals = [];
     s.interim = '';
