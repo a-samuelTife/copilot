@@ -278,7 +278,7 @@ const store = {
   del: (k) => { try { localStorage.removeItem(k); } catch {} }
 };
 
-/* ---------- helpers ---------- */
+/*  helpers  */
 function toast(msg) {
   const t = $('#toast');
   t.textContent = msg; t.hidden = false;
@@ -287,7 +287,7 @@ function toast(msg) {
 }
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-/* ---------- sign-in ---------- */
+/*  sign-in  */
 function saveTokens(j) {
   store.set('ic_access', j.access_token);
   store.set('ic_refresh', j.refresh_token);
@@ -365,7 +365,7 @@ function signOut() {
 }
 $('#signOut').onclick = signOut;
 
-/* ---------- account profile (resume, job description, role, style) ---------- */
+/*  account profile (resume, job description, role, style)  */
 const fields = ['role', 'style', 'resume', 'jd'];
 const getConfig = () => Object.fromEntries(fields.map((f) => [f, $('#' + f).value]));
 
@@ -508,7 +508,7 @@ function archiveCurrent() {
   $('#historyWrap').hidden = false;
 }
 
-/* ---------- websocket ---------- */
+/*  websocket  */
 async function connect(audio) {
   const token = await freshToken();
   if (!token) { showLogin('Please sign in again.'); throw new Error('Please sign in again.'); }
@@ -558,7 +558,7 @@ async function connect(audio) {
   });
 }
 
-/* ---------- audio capture ---------- */
+/*  audio capture  */
 async function captureAudio(source) {
   if (source === 'tab') {
     const display = await navigator.mediaDevices.getDisplayMedia({
@@ -592,7 +592,7 @@ function teardownAudio() {
   if (captured) { captured.release(); captured = null; }
 }
 
-/* ---------- actions ---------- */
+/*  actions  */
 async function startListening() {
   if (!$('#resume').value.trim()) {
     $('#setup').open = true;
@@ -634,7 +634,7 @@ $('#askForm').addEventListener('submit', async (e) => {
   } catch (err) { toast(err.message); }
 });
 
-/* ---------- start ---------- */
+
 (async () => {
   if (!(await freshToken())) return showLogin();
   try { await enterApp(); } catch { showLogin(); }
