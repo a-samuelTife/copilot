@@ -126,7 +126,7 @@ function draw() {
     s.textContent = r.question;
     const m = document.createElement('div');
     m.className = 'meta';
-    const parts = [new Date(r.created_at).toLocaleString(), r.source === 'typed' ? 'typed' : 'heard on audio'];
+    const parts = [new Date(r.created_at).toLocaleString(), ({ typed: 'typed', photo: 'photo' })[r.source] || 'heard on audio'];
     if (r.role) parts.push(r.role);
     if (r.latency_ms) parts.push((r.latency_ms / 1000).toFixed(1) + 's to answer');
     m.textContent = parts.join(', ');

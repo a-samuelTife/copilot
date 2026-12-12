@@ -142,11 +142,16 @@ button.btn:disabled { opacity: .45; cursor: not-allowed; }
 }
 .note { color: var(--muted); font-size: 0.875rem; margin: 0; }
 
-/* while listening: hide everything except the controls, heard text, answer and ask box */
-body.focus header, body.focus #setup, body.focus #historyWrap { display: none; }
+/* while listening: hide the header and setup. Previous answers stay visible. */
+body.focus header, body.focus #setup { display: none; }
 /* old answer stays readable, but fades once the interviewer starts speaking again */
 .answer.stale .q, .answer.stale .a { opacity: .5; }
 
+/* previous answers: the newest one is open, older ones are folded */
+.history details[open] > summary { border-bottom: 1px solid var(--rule); margin-bottom: 10px; }
+.qthumb { display: block; max-height: 140px; max-width: 100%; border-radius: 8px; border: 1px solid var(--rule); margin: 0 0 12px; }
+.photo { margin: -8px 0 24px; }
+.photo-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
 /* sign-in screen */
 .login {
   min-height: 100vh; display: grid; place-items: center; padding: 20px 16px;
@@ -252,6 +257,7 @@ body.focus header, body.focus #setup, body.focus #historyWrap { display: none; }
   </section>
 
   <section class="answer" id="answerCard">
+    <img class="qthumb" id="qthumb" alt="Photo of the question" hidden>
     <p class="q" id="q" hidden></p>
     <div class="a placeholder" id="a">The answer will stream in here as soon as the interviewer finishes a question.</div>
     <div class="tools" id="tools" hidden><button class="linkbtn" id="stopAnswer" type="button">Stop this answer</button></div>
@@ -262,8 +268,18 @@ body.focus header, body.focus #setup, body.focus #historyWrap { display: none; }
     <button class="btn" type="submit">Ask</button>
   </form>
 
+  <section class="photo" id="photoBox">
+    <div class="photo-actions">
+      <button type="button" class="btn" id="camBtn">Take a photo of a question</button>
+      <button type="button" class="btn" id="imgBtn">Choose an image</button>
+      <input type="file" id="camFile" accept="image/*" capture="environment" hidden>
+      <input type="file" id="imgFile" accept="image/*" hidden>
+    </div>
+    <p class="note" id="photoStatus">The answer streams into the card above. On a computer you can also paste a screenshot with Ctrl+V.</p>
+  </section>
+
   <section class="history" id="historyWrap" hidden>
-    <h2>Earlier answers</h2>
+    <h2>Previous answers</h2>
     <div id="history"></div>
   </section>
 </div>
@@ -431,6 +447,14 @@ $('#smaller').onclick = () => { size = Math.max(1, size - 0.125); store.set('ic_
 $('#larger').onclick = () => { size = Math.min(2.5, size + 0.125); store.set('ic_size', size); applySize(); };
 
 /* ---------- audio source and speaker settings ---------- */
+const canShareTab = Boolean(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+if (!canShareTab) {
+  // Phones and tablets cannot share a tab's audio. Use the microphone there.
+  const opt = $('#source option[value="tab"]');
+  opt.disabled = true;
+  opt.textContent = 'Browser tab (computer only)';
+  $('#source').value = 'mic';
+}
 $('#first').value = store.get('ic_first', 'interviewer');
 $('#first').onchange = () => store.set('ic_first', $('#first').value);
 function updateSource() {
@@ -464,6 +488,7 @@ const inline = (t) => t.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace
 /* ---------- state ---------- */
 let ws = null, recorder = null, captured = null;
 let cur = { id: null, q: '', a: '', done: true };
+let pendingThumb = null; // preview of the photo that was just sent
 
 function setStatus(state) {
   const text = { idle: 'Not listening', connecting: 'Connecting', listening: 'Listening', 'text-only': 'Text only' }[state] || state;
@@ -487,6 +512,8 @@ function drawAnswer() {
   const a = $('#a');
   $('#q').hidden = !cur.q;
   $('#q').textContent = cur.q ? 'Q: ' + cur.q : '';
+  const th = $('#qthumb');
+  if (cur.thumb) { th.src = cur.thumb; th.hidden = false; } else { th.hidden = true; th.removeAttribute('src'); }
   a.classList.remove('placeholder');
   a.innerHTML = render(cur.a);
   a.classList.toggle('caret', !cur.done);
@@ -504,6 +531,8 @@ function archiveCurrent() {
   b.className = 'body';
   b.innerHTML = render(cur.a);
   d.append(s, b);
+  for (const old of $('#history').querySelectorAll('details[open]')) old.open = false; // fold older ones
+  d.open = true; // the most recent previous answer stays open so it can be read straight away
   $('#history').prepend(d);
   $('#historyWrap').hidden = false;
 }
@@ -534,7 +563,8 @@ async function connect(audio) {
           break;
         case 'answer_start':
           archiveCurrent();
-          cur = { id: m.id, q: m.question, a: '', done: false };
+          cur = { id: m.id, q: m.question, a: '', done: false, thumb: m.image ? pendingThumb : null };
+          pendingThumb = null;
           drawAnswer();
           break;
         case 'answer_delta':
@@ -560,6 +590,15 @@ async function connect(audio) {
 
 /*  audio capture  */
 async function captureAudio(source) {
+  if (!navigator.mediaDevices) {
+    throw new Error('The browser blocks the microphone on pages that are not secure. Open this app with https:// (or localhost on the same computer).');
+  }
+  if (source === 'tab' && !navigator.mediaDevices.getDisplayMedia) {
+    throw new Error('This device cannot share tab audio. Choose Microphone instead.');
+  }
+  if (typeof MediaRecorder === 'undefined') {
+    throw new Error('This browser cannot record audio. Try Chrome.');
+  }
   if (source === 'tab') {
     const display = await navigator.mediaDevices.getDisplayMedia({
       video: true,
@@ -578,7 +617,7 @@ async function captureAudio(source) {
 }
 
 function startRecorder(stream) {
-  const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'].find((m) => MediaRecorder.isTypeSupported(m));
+  const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'].find((m) => MediaRecorder.isTypeSupported(m));
   recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
   recorder.ondataavailable = (e) => {
     if (e.data.size && ws && ws.readyState === 1) ws.send(e.data);
@@ -634,6 +673,55 @@ $('#askForm').addEventListener('submit', async (e) => {
   } catch (err) { toast(err.message); }
 });
 
+
+/* ---------- photo questions ---------- */
+// Shrinks a photo so it uploads quickly and still stays readable.
+async function shrinkImage(file, max = 1600) {
+  let src = await createImageBitmap(file).catch(() => null);
+  if (!src) {
+    src = await new Promise((res, rej) => {
+      const i = new Image();
+      i.onload = () => res(i);
+      i.onerror = () => rej(new Error('Could not read that image.'));
+      i.src = URL.createObjectURL(file);
+    });
+  }
+  const w = src.width || src.naturalWidth, h = src.height || src.naturalHeight;
+  const k = Math.min(1, max / Math.max(w, h));
+  const c = document.createElement('canvas');
+  c.width = Math.round(w * k); c.height = Math.round(h * k);
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+  ctx.drawImage(src, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.85);
+}
+
+async function sendPhoto(file) {
+  const st = $('#photoStatus');
+  const idle = st.textContent;
+  if (!file || !file.type.startsWith('image/')) return toast('Please choose an image file.');
+  try {
+    st.textContent = 'Preparing the photo…';
+    const dataUrl = await shrinkImage(file);
+    if (!ws || ws.readyState !== 1) await connect(false); // no microphone needed for a photo
+    pendingThumb = dataUrl;
+    ws.send(JSON.stringify({ type: 'ask_image', image: dataUrl }));
+  } catch (err) {
+    toast(err.message || 'Could not send that photo.');
+  }
+  st.textContent = idle;
+}
+
+$('#camBtn').onclick = () => $('#camFile').click();
+$('#imgBtn').onclick = () => $('#imgFile').click();
+for (const id of ['#camFile', '#imgFile']) {
+  $(id).addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; sendPhoto(f); });
+}
+document.addEventListener('paste', (e) => {
+  if ($('#app').hidden) return;
+  const f = [...(e.clipboardData?.files || [])].find((x) => x.type.startsWith('image/'));
+  if (f) { e.preventDefault(); sendPhoto(f); }
+});
 
 (async () => {
   if (!(await freshToken())) return showLogin();

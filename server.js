@@ -33,7 +33,11 @@ if (!PUBLISHABLE_KEY) console.warn('⚠  SUPABASE_PUBLISHABLE_KEY is not set. Si
 
 async function saveQA(row) {
   if (!db) return;
-  const { error } = await db.from('qa_log').insert(row);
+  let { error } = await db.from('qa_log').insert(row);
+  if (error && row.source === 'photo') {
+    // The table may only allow the older source values. Keep the record rather than lose it.
+    ({ error } = await db.from('qa_log').insert({ ...row, source: 'typed' }));
+  }
   if (error) console.error('Supabase insert failed:', error.message);
 }
 
@@ -95,7 +99,7 @@ const llm = PROVIDER === 'anthropic'
 
 // Preferred models per provider, best first. Used when the default is not available to your key.
 const FALLBACKS = {
-  groq: ['llama-3.3-70b-versatile', 'meta-llama/llama-4-scout-17b-16e-instruct', 'llama-3.1-8b-instant', 'openai/gpt-oss-20b'],
+  groq: ['llama-3.3-70b-versatile', 'meta-llama/llama-4-scout-17b-16e-instruct', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'llama-3.1-8b-instant'],
   deepseek: ['deepseek-chat'],
   gemini: ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-latest'],
   openrouter: ['meta-llama/llama-3.3-70b-instruct:free', 'google/gemini-2.0-flash-exp:free'],
@@ -104,13 +108,15 @@ const FALLBACKS = {
 const modelLocked = Boolean(process.env.LLM_MODEL); // user chose a model explicitly: never swap it
 let activeModel = MODEL;
 let availableModels = [];
+let modelInfo = []; // raw model list from the provider (Groq includes input_modalities)
 
 // Asks the provider which models this key can use and picks a working one.
 async function resolveModel() {
   if (PROVIDER === 'anthropic' || !LLM_KEY) return false;
   try {
     const page = await llm.models.list();
-    availableModels = (page.data || []).map((m) => m.id);
+    modelInfo = page.data || [];
+    availableModels = modelInfo.map((m) => m.id);
   } catch (err) {
     console.warn(`Could not list models from ${PROVIDER}: ${err?.message || err}`);
     return false;
@@ -124,6 +130,49 @@ async function resolveModel() {
   return true;
 }
 
+// Some models put their reasoning inside <think>...</think> in the answer text. Drop it as it streams.
+function makeThinkFilter(onText) {
+  const OPEN = '<think>';
+  const CLOSE = '</think>';
+  let buf = '';
+  let inThink = false;
+  return {
+    push(t) {
+      buf += t;
+      for (;;) {
+        if (inThink) {
+          const i = buf.indexOf(CLOSE);
+          if (i === -1) {
+            buf = buf.slice(-(CLOSE.length - 1)); // keep a tail in case the tag is split across chunks
+            return;
+          }
+          buf = buf.slice(i + CLOSE.length).replace(/^\s+/, '');
+          inThink = false;
+        } else {
+          const i = buf.indexOf(OPEN);
+          if (i === -1) {
+            let keep = 0; // hold back a possible partial "<think" at the end
+            for (let k = Math.min(OPEN.length - 1, buf.length); k > 0; k--) {
+              if (OPEN.startsWith(buf.slice(-k))) { keep = k; break; }
+            }
+            const out = buf.slice(0, buf.length - keep);
+            if (out) onText(out);
+            buf = buf.slice(buf.length - keep);
+            return;
+          }
+          if (i > 0) onText(buf.slice(0, i));
+          buf = buf.slice(i + OPEN.length);
+          inThink = true;
+        }
+      }
+    },
+    end() {
+      if (!inThink && buf) onText(buf);
+      buf = '';
+    }
+  };
+}
+
 // Streams text deltas to onText. Throws on abort/error.
 async function streamLLM({ system, messages, signal, onText }) {
   if (PROVIDER === 'anthropic') {
@@ -134,17 +183,21 @@ async function streamLLM({ system, messages, signal, onText }) {
   }
   const systemText = system.map((b) => b.text).join('\n\n');
   const run = async () => {
+    // gpt-oss models think before answering. Keep that short so the first words appear fast.
+    const extra = activeModel.startsWith('openai/gpt-oss') ? { reasoning_effort: 'low' } : {};
     const stream = await llm.chat.completions.create(
-      { model: activeModel, max_tokens: 700, stream: true, messages: [{ role: 'system', content: systemText }, ...messages] },
+      { model: activeModel, max_tokens: 1500, stream: true, messages: [{ role: 'system', content: systemText }, ...messages], ...extra },
       { signal }
     );
+    const filter = makeThinkFilter((t) => {
+      started = true;
+      onText(t);
+    });
     for await (const chunk of stream) {
       const t = chunk.choices?.[0]?.delta?.content;
-      if (t) {
-        started = true;
-        onText(t);
-      }
+      if (t) filter.push(t);
     }
+    filter.end();
   };
 
   let started = false;
@@ -157,6 +210,99 @@ async function streamLLM({ system, messages, signal, onText }) {
     const list = availableModels.length ? ` Models your key can use: ${availableModels.slice(0, 15).join(', ')}.` : '';
     throw new Error(`Model "${activeModel}" is not available on ${PROVIDER}.${list} Set LLM_MODEL in .env to one of them.`);
   }
+}
+
+
+/* ---------- photo questions (vision) ---------- */
+
+// By default photos go to the same provider as text. To use another one (for example a free Gemini key
+// when your text provider has no vision model), set VISION_PROVIDER in .env.
+const VISION_PROVIDER = (process.env.VISION_PROVIDER || PROVIDER).toLowerCase();
+let visionCache = null;
+
+function pickVisionFromList() {
+  const can = modelInfo.filter(
+    (m) =>
+      (m.input_modalities || []).includes('image') &&
+      (m.output_modalities || ['text']).includes('text') &&
+      !/guard|safeguard|whisper|orpheus/i.test(m.id)
+  );
+  const preferred = ['meta-llama/llama-4-scout-17b-16e-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct'];
+  return preferred.find((id) => can.some((m) => m.id === id)) || can[0]?.id || null;
+}
+
+async function visionTarget() {
+  if (visionCache) return visionCache;
+
+  if (VISION_PROVIDER === PROVIDER) {
+    let model = process.env.VISION_MODEL;
+    if (!model) {
+      if (PROVIDER === 'anthropic' || PROVIDER === 'gemini') model = activeModel; // these read images natively
+      else {
+        if (!modelInfo.length) await resolveModel();
+        model = pickVisionFromList();
+      }
+    }
+    if (!model) {
+      throw new Error(
+        `Your ${PROVIDER} account has no model that can read images. Add VISION_PROVIDER=gemini and GEMINI_API_KEY to .env (Gemini has a free tier), then restart.`
+      );
+    }
+    return (visionCache = { provider: PROVIDER, client: llm, model });
+  }
+
+  const p = PRESETS[VISION_PROVIDER];
+  if (!p) throw new Error(`Unknown VISION_PROVIDER "${VISION_PROVIDER}".`);
+  const key = process.env.VISION_API_KEY || process.env[p.keyEnv];
+  if (!key) throw new Error(`Set ${p.keyEnv} in .env to read photos with ${VISION_PROVIDER}, then restart.`);
+  const baseURL = process.env.VISION_BASE_URL || p.baseURL;
+  const client = VISION_PROVIDER === 'anthropic' ? new Anthropic({ apiKey: key }) : new OpenAI({ apiKey: key, baseURL });
+  return (visionCache = { provider: VISION_PROVIDER, client, model: process.env.VISION_MODEL || p.model });
+}
+
+// Streams an answer about a photo. Returns "provider/model" for the log.
+async function streamVision({ system, dataUrl, note, signal, onText }) {
+  const v = await visionTarget();
+  const userText = note
+    ? `This is a photo of a question. Read it and answer it. The user adds: ${note}`
+    : 'This is a photo of a question. Read it and answer it.';
+
+  if (v.provider === 'anthropic') {
+    const m = dataUrl.match(/^data:(image\/[\w.+-]+);base64,(.+)$/);
+    const stream = v.client.messages.stream(
+      {
+        model: v.model,
+        max_tokens: 1500,
+        system,
+        messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } }, { type: 'text', text: userText }] }]
+      },
+      { signal }
+    );
+    stream.on('text', onText);
+    await stream.finalMessage();
+    return `${v.provider}/${v.model}`;
+  }
+
+  const systemText = system.map((b) => b.text).join('\n\n');
+  const stream = await v.client.chat.completions.create(
+    {
+      model: v.model,
+      max_tokens: 3000, // room for the model's own thinking before it answers
+      stream: true,
+      messages: [
+        { role: 'system', content: systemText },
+        { role: 'user', content: [{ type: 'text', text: userText }, { type: 'image_url', image_url: { url: dataUrl } }] }
+      ]
+    },
+    { signal }
+  );
+  const filter = makeThinkFilter(onText);
+  for await (const chunk of stream) {
+    const t = chunk.choices?.[0]?.delta?.content;
+    if (t) filter.push(t);
+  }
+  filter.end();
+  return `${v.provider}/${v.model}`;
 }
 
 /* ---------- prompts ---------- */
@@ -198,6 +344,29 @@ function buildSystem(cfg) {
   return [
     { type: 'text', text: `${BASE_PROMPT}\n\n${STYLES[style]}` },
     // Resume + JD repeat on every call, so mark them cacheable.
+    { type: 'text', text: context, cache_control: { type: 'ephemeral' } }
+  ];
+}
+
+
+const VISION_PROMPT = `The user has photographed a question (an interview question, a written test, a coding problem, multiple choice, and so on) and needs the answer quickly.
+
+1. Read the image carefully. Start your reply with one line in this form: "Question: <the question as you read it, shortened if it is long>".
+2. Then answer it. Give the final answer first, then brief reasoning or steps. For multiple choice, name the option and give a one-line reason. For code, give a concise correct solution in a code block with a one-line note on complexity.
+3. If the image is blurry, cut off, or has no question in it, say exactly what you could not read and ask for a clearer photo. Never guess missing parts.
+4. Use the candidate's resume and job description only if the question is about their own background. Never invent experience.
+5. Be concise. No preamble.`;
+
+function buildVisionSystem(cfg) {
+  const context = [
+    cfg.role ? `TARGET ROLE: ${cfg.role}` : '',
+    `CANDIDATE RESUME:\n${cfg.resume || '(not provided)'}`,
+    `JOB DESCRIPTION:\n${cfg.jd || '(not provided)'}`
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+  return [
+    { type: 'text', text: VISION_PROMPT },
     { type: 'text', text: context, cache_control: { type: 'ephemeral' } }
   ];
 }
@@ -316,7 +485,7 @@ app.post('/api/parse-cv', requireUser, express.raw({ type: () => true, limit: '8
 
 
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 1024 * 1024 });
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 8 * 1024 * 1024 });
 
 /* ---------- one session per browser connection ---------- */
 
@@ -481,28 +650,44 @@ wss.on('connection', (client) => {
 
   /* --- LLM answer --- */
 
-  async function answer(question, source = 'audio') {
+  async function answer(question, source = 'audio', image = null, note = '') {
     if (s.abort) s.abort.abort();
     const ac = new AbortController();
     s.abort = ac;
     const id = ++s.answerId;
     const t0 = Date.now();
 
-    send({ type: 'answer_start', id, question });
+    send({ type: 'answer_start', id, question, image: Boolean(image) });
     let full = '';
+    const onText = (t) => {
+      full += t;
+      send({ type: 'answer_delta', id, text: t });
+    };
 
     try {
-      await streamLLM({
-        system: buildSystem(s.config),
-        messages: [...s.history, { role: 'user', content: question }],
-        signal: ac.signal,
-        onText: (t) => {
-          full += t;
-          send({ type: 'answer_delta', id, text: t });
-        }
-      });
+      let modelLabel = `${PROVIDER}/${activeModel}`;
+      if (image) {
+        modelLabel = await streamVision({ system: buildVisionSystem(s.config), dataUrl: image, note, signal: ac.signal, onText });
+      } else {
+        await streamLLM({
+          system: buildSystem(s.config),
+          messages: [...s.history, { role: 'user', content: question }],
+          signal: ac.signal,
+          onText
+        });
+      }
 
-      s.history.push({ role: 'user', content: question }, { role: 'assistant', content: full });
+      // For a photo, the model starts with "Question: ..." (what it read). Save that as the question.
+      let savedQuestion = question;
+      if (image) {
+        const m = full.match(/^\s*\**Question:?\**\s*(.+)$/im);
+        savedQuestion = (m ? m[1].trim() : 'Photo question').slice(0, 500);
+      }
+
+      s.history.push(
+        { role: 'user', content: image ? `[Photo of a question] ${savedQuestion}` : question },
+        { role: 'assistant', content: full }
+      );
       s.history = s.history.slice(-8); // keep the last 4 exchanges for follow-ups
       send({ type: 'answer_end', id });
 
@@ -512,15 +697,19 @@ wss.on('connection', (client) => {
         session_id: s.sessionId,
         role: s.config.role || null,
         source,
-        question,
+        question: savedQuestion,
         answer: full,
-        model: `${PROVIDER}/${activeModel}`,
+        model: modelLabel,
         latency_ms: Date.now() - t0
       });
     } catch (err) {
       if (ac.signal.aborted) return; // replaced or stopped on purpose
       console.error('LLM error:', err?.message || err);
-      send({ type: 'error', message: `Answer failed: ${err?.message || 'unknown error'}` });
+      let msg = err?.message || 'unknown error';
+      if (image && /image|vision|multimodal|modalit/i.test(msg) && !/VISION_PROVIDER/.test(msg)) {
+        msg += ' This model may not read images. Set VISION_PROVIDER=gemini in .env, or VISION_MODEL to a model that accepts images.';
+      }
+      send({ type: 'error', message: `Answer failed: ${msg}` });
       send({ type: 'answer_end', id });
     } finally {
       if (s.abort === ac) s.abort = null;
@@ -580,6 +769,17 @@ wss.on('connection', (client) => {
           s.lastQuestion = text;
           answer(text, 'typed');
         }
+        break;
+      }
+      case 'ask_image': {
+        const img = String(msg.image || '');
+        if (!/^data:image\/(jpeg|png|webp);base64,/.test(img) || img.length > 7_000_000) {
+          send({ type: 'error', message: 'That image could not be used. Try a clearer or smaller photo.' });
+          break;
+        }
+        s.lastFire = 0;
+        s.lastQuestion = '';
+        answer('Photo question', 'photo', img, String(msg.note || '').trim().slice(0, 300));
         break;
       }
       case 'stop_answer':
