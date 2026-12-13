@@ -16,7 +16,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 3000;
 const DEEPGRAM_API_KEY = process.env.DEEPGRAM_API_KEY;
 const DG_LANGUAGE = process.env.DEEPGRAM_LANGUAGE || 'en';
-const ENDPOINT_MS = process.env.ENDPOINT_MS || '700'; // pause that marks "interviewer finished"
+const ENDPOINT_MS = process.env.ENDPOINT_MS || '500'; // pause that marks "interviewer finished"
 const MAX_CONTEXT_CHARS = 12000;
 
 /* ---------- Supabase: database + logins ---------- */
@@ -95,7 +95,7 @@ if (PROVIDER !== 'anthropic' && !BASE_URL) { console.error('LLM_BASE_URL must be
 
 const llm = PROVIDER === 'anthropic'
   ? new Anthropic({ apiKey: LLM_KEY })
-  : new OpenAI({ apiKey: LLM_KEY || 'missing', baseURL: BASE_URL });
+  : new OpenAI({ apiKey: LLM_KEY || 'missing', baseURL: BASE_URL, maxRetries: 0 });
 
 // Preferred models per provider, best first. Used when the default is not available to your key.
 const FALLBACKS = {
@@ -108,6 +108,7 @@ const FALLBACKS = {
 const modelLocked = Boolean(process.env.LLM_MODEL); // user chose a model explicitly: never swap it
 let activeModel = MODEL;
 let availableModels = [];
+const cooldown = new Map(); // model -> time until which it is rate limited
 let modelInfo = []; // raw model list from the provider (Groq includes input_modalities)
 
 // Asks the provider which models this key can use and picks a working one.
@@ -204,7 +205,24 @@ async function streamLLM({ system, messages, signal, onText }) {
   try {
     await run();
   } catch (err) {
-    if (err?.status !== 404 || signal?.aborted) throw err;
+    if (signal?.aborted) throw err;
+
+    if (err?.status === 429 && !started) {
+      // Rate limited. Groq limits each model separately, so switch to another one right now instead of waiting.
+      const wait = Number(err.headers?.['retry-after'] ?? err.headers?.get?.('retry-after')) || 30;
+      cooldown.set(activeModel, Date.now() + wait * 1000);
+      const next = modelLocked
+        ? null
+        : (FALLBACKS[PROVIDER] || []).find((m) => m !== activeModel && availableModels.includes(m) && (cooldown.get(m) || 0) < Date.now());
+      if (next) {
+        console.warn(`Rate limit on "${activeModel}". Switching to "${next}".`);
+        activeModel = next;
+        return run();
+      }
+      throw new Error(`${PROVIDER} rate limit reached. Try again in about ${wait} seconds.`);
+    }
+
+    if (err?.status !== 404) throw err;
     // Model missing: look up what this key can use and retry once if we find a replacement.
     if (!started && (await resolveModel())) return run();
     const list = availableModels.length ? ` Models your key can use: ${availableModels.slice(0, 15).join(', ')}.` : '';
@@ -256,7 +274,7 @@ async function visionTarget() {
   const key = process.env.VISION_API_KEY || process.env[p.keyEnv];
   if (!key) throw new Error(`Set ${p.keyEnv} in .env to read photos with ${VISION_PROVIDER}, then restart.`);
   const baseURL = process.env.VISION_BASE_URL || p.baseURL;
-  const client = VISION_PROVIDER === 'anthropic' ? new Anthropic({ apiKey: key }) : new OpenAI({ apiKey: key, baseURL });
+  const client = VISION_PROVIDER === 'anthropic' ? new Anthropic({ apiKey: key }) : new OpenAI({ apiKey: key, baseURL, maxRetries: 0 });
   return (visionCache = { provider: VISION_PROVIDER, client, model: process.env.VISION_MODEL || p.model });
 }
 
@@ -509,6 +527,7 @@ wss.on('connection', (client) => {
     lastFire: 0,
     lastQuestion: '',
     keepAlive: null,
+    lastInterimAt: 0,
     chain: Promise.resolve()
   };
 
@@ -558,6 +577,7 @@ wss.on('connection', (client) => {
 
       if (m.type === 'Results') {
         const text = interviewerText(m.channel?.alternatives?.[0], m.is_final);
+        if (text && !m.is_final) s.lastInterimAt = Date.now();
         if (m.is_final) {
           if (text) s.finals.push(text);
           s.interim = '';
@@ -659,7 +679,11 @@ wss.on('connection', (client) => {
 
     send({ type: 'answer_start', id, question, image: Boolean(image) });
     let full = '';
+    let tFirst = 0;
+    // How long we waited, after the last live word, to be sure the question had ended.
+    const pauseMs = source === 'audio' && s.lastInterimAt ? t0 - s.lastInterimAt : 0;
     const onText = (t) => {
+      if (!tFirst) tFirst = Date.now();
       full += t;
       send({ type: 'answer_delta', id, text: t });
     };
@@ -675,6 +699,7 @@ wss.on('connection', (client) => {
           signal: ac.signal,
           onText
         });
+        modelLabel = `${PROVIDER}/${activeModel}`; // may have changed if a rate limit made us switch
       }
 
       // For a photo, the model starts with "Question: ..." (what it read). Save that as the question.
@@ -689,7 +714,9 @@ wss.on('connection', (client) => {
         { role: 'assistant', content: full }
       );
       s.history = s.history.slice(-8); // keep the last 4 exchanges for follow-ups
-      send({ type: 'answer_end', id });
+      const timing = { pause_ms: pauseMs, first_ms: tFirst ? tFirst - t0 : null, total_ms: Date.now() - t0 };
+      console.log(`[answer] ${source}: waited ${pauseMs}ms for the question to end, first words after ${timing.first_ms}ms, done in ${timing.total_ms}ms (${modelLabel})`);
+      send({ type: 'answer_end', id, timing });
 
       // Not awaited, so a slow database never delays the answer.
       saveQA({
@@ -706,6 +733,7 @@ wss.on('connection', (client) => {
       if (ac.signal.aborted) return; // replaced or stopped on purpose
       console.error('LLM error:', err?.message || err);
       let msg = err?.message || 'unknown error';
+      if (err?.status === 429 && !/rate limit reached/i.test(msg)) msg = 'Rate limit reached. Wait a few seconds and try again.';
       if (image && /image|vision|multimodal|modalit/i.test(msg) && !/VISION_PROVIDER/.test(msg)) {
         msg += ' This model may not read images. Set VISION_PROVIDER=gemini in .env, or VISION_MODEL to a model that accepts images.';
       }

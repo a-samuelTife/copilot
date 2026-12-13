@@ -147,6 +147,7 @@ body.focus header, body.focus #setup { display: none; }
 /* old answer stays readable, but fades once the interviewer starts speaking again */
 .answer.stale .q, .answer.stale .a { opacity: .5; }
 
+.timing { color: var(--muted); font-size: 0.8125rem; margin: 12px 0 0; }
 /* previous answers: the newest one is open, older ones are folded */
 .history details[open] > summary { border-bottom: 1px solid var(--rule); margin-bottom: 10px; }
 .qthumb { display: block; max-height: 140px; max-width: 100%; border-radius: 8px; border: 1px solid var(--rule); margin: 0 0 12px; }
@@ -260,6 +261,7 @@ body.focus header, body.focus #setup { display: none; }
     <img class="qthumb" id="qthumb" alt="Photo of the question" hidden>
     <p class="q" id="q" hidden></p>
     <div class="a placeholder" id="a">The answer will stream in here as soon as the interviewer finishes a question.</div>
+    <p class="timing" id="timing" hidden></p>
     <div class="tools" id="tools" hidden><button class="linkbtn" id="stopAnswer" type="button">Stop this answer</button></div>
   </section>
 
@@ -565,13 +567,14 @@ async function connect(audio) {
           archiveCurrent();
           cur = { id: m.id, q: m.question, a: '', done: false, thumb: m.image ? pendingThumb : null };
           pendingThumb = null;
+          $('#timing').hidden = true;
           drawAnswer();
           break;
         case 'answer_delta':
           if (m.id === cur.id) { cur.a += m.text; drawAnswer(); }
           break;
         case 'answer_end':
-          if (m.id === cur.id) { cur.done = true; drawAnswer(); }
+          if (m.id === cur.id) { cur.done = true; drawAnswer(); showTiming(m.timing); }
           break;
         case 'error':
           toast(m.message);
@@ -673,6 +676,19 @@ $('#askForm').addEventListener('submit', async (e) => {
   } catch (err) { toast(err.message); }
 });
 
+
+/* ---------- how long each stage took ---------- */
+function showTiming(t) {
+  const el = $('#timing');
+  if (!t) { el.hidden = true; return; }
+  const sec = (ms) => (ms / 1000).toFixed(1) + 's';
+  const parts = [];
+  if (t.pause_ms) parts.push('waited ' + sec(t.pause_ms) + ' after you stopped');
+  if (t.first_ms != null) parts.push('first words ' + sec(t.first_ms));
+  parts.push('finished ' + sec(t.total_ms));
+  el.textContent = parts.join(' · ');
+  el.hidden = false;
+}
 
 /* ---------- photo questions ---------- */
 // Shrinks a photo so it uploads quickly and still stays readable.
